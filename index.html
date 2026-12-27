@@ -13,10 +13,12 @@
     .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
     h1{margin:0 0 6px;font-size:1.35rem}
     .mu{color:var(--mu);font-size:.92rem;word-break:break-word}
-    .row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+    .row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0;align-items:center}
     button,label.btn{font:inherit;padding:8px 12px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer;display:inline-flex;align-items:center;gap:6px}
     button.p{background:var(--ac);color:var(--on);border:0;font-weight:600}
     input[type=file]{display:none}
+    .ctrl{display:flex;align-items:center;gap:10px;flex:1;min-width:240px}
+    input[type=range]{flex:1;accent-color:var(--ac)}
     .viewer{background:#0f172a;border-radius:12px;padding:12px;display:flex;justify-content:center;align-items:center;min-height:240px;overflow:auto}
     canvas{max-width:100%;height:auto;border-radius:8px;display:block}
     .tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:10px}
@@ -40,6 +42,13 @@
       <button id="exportJson" type="button">Xuất JSON</button>
       <button id="exportCsv" type="button">Xuất CSV</button>
     </div>
+    <div class="row">
+      <div class="ctrl">
+        <label for="thresh">Ngưỡng lọc:</label>
+        <input id="thresh" type="range" min="0.15" max="0.80" step="0.05" value="0.30">
+        <b id="threshVal">0.30</b>
+      </div>
+    </div>
   </div>
 
   <div class="card">
@@ -60,7 +69,7 @@
       <thead><tr><th>Nhãn</th><th>AI đếm</th><th>Đếm tay</th><th>Sai số</th></tr></thead>
       <tbody id="tbl"><tr><td colspan="4" class="mu">Chưa có dữ liệu</td></tr></tbody>
     </table>
-    <div class="mu" style="margin-top:8px">Lưu ý: COCO-SSD trên trình duyệt chỉ nhận diện tốt các lớp phổ biến, không đảm bảo đếm đủ 100% mọi vật thể.</div>
+    <div class="mu" style="margin-top:8px">Lưu ý: COCO-SSD trên trình duyệt chỉ nhận diện tốt các lớp phổ biến; vật thể xếp sát nhau hoặc che khuất vẫn có thể bị bỏ sót.</div>
   </div>
 
   <div class="card">
@@ -72,11 +81,69 @@
 
 <script>
 const $ = id => document.getElementById(id);
-let model = null, imgEl = null, objectUrl = null, detections = [], mode = 'boxes', manual = {};
+
+const VI_LABELS = {
+  person: 'Người',
+  bicycle: 'Xe đạp',
+  car: 'Ô tô',
+  motorcycle: 'Xe máy',
+  bus: 'Xe buýt',
+  truck: 'Xe tải',
+  bird: 'Chim',
+  cat: 'Mèo',
+  dog: 'Chó',
+  backpack: 'Ba lô',
+  umbrella: 'Ô / Dù',
+  handbag: 'Túi xách',
+  bottle: 'Chai / Lọ',
+  'wine glass': 'Ly thủy tinh',
+  cup: 'Cốc / Ly',
+  fork: 'Nĩa',
+  knife: 'Dao',
+  spoon: 'Thìa',
+  bowl: 'Bát / Tô',
+  banana: 'Chuối',
+  apple: 'Táo',
+  sandwich: 'Bánh mì kẹp',
+  orange: 'Cam',
+  broccoli: 'Bông cải xanh',
+  carrot: 'Cà rốt',
+  chair: 'Ghế',
+  couch: 'Ghế sofa',
+  'potted plant': 'Chậu cây',
+  bed: 'Giường',
+  'dining table': 'Bàn ăn',
+  toilet: 'Bồn cầu',
+  tv: 'Tivi',
+  laptop: 'Laptop',
+  mouse: 'Chuột máy tính',
+  remote: 'Điều khiển',
+  keyboard: 'Bàn phím',
+  'cell phone': 'Điện thoại',
+  microwave: 'Lò vi sóng',
+  oven: 'Lò nướng',
+  sink: 'Bồn rửa',
+  refrigerator: 'Tủ lạnh',
+  book: 'Sách',
+  clock: 'Đồng hồ',
+  vase: 'Lọ / Bình',
+  scissors: 'Kéo',
+  'teddy bear': 'Gấu bông',
+  'hair drier': 'Máy sấy tóc',
+  toothbrush: 'Bàn chải'
+};
+
+function labelVi(cls){
+  const vi = VI_LABELS[cls];
+  return vi ? `${vi} (${cls})` : cls;
+}
+
+let model = null, imgEl = null, objectUrl = null, rawDetections = [], detections = [], mode = 'boxes', manual = {};
 let hist = [];
 try { hist = JSON.parse(localStorage.getItem('obj_hist') || '[]'); } catch (e) {}
 
 function setStatus(t){ $('status').textContent = t; }
+function getThresh(){ return Number($('thresh').value || 0.30); }
 
 function loadScript(urls){
   return new Promise((resolve, reject) => {
@@ -124,7 +191,8 @@ function drawBoxes(g, ox, oy, scale){
     const [x,y,w,h] = d.bbox.map(v => v * scale);
     g.strokeStyle = '#22c55e'; g.lineWidth = 2.5;
     g.strokeRect(ox + x, oy + y, w, h);
-    const label = `#${i+1} ${d.class} ${Math.round(d.score*100)}%`;
+    const name = VI_LABELS[d.class] || d.class;
+    const label = `#${i+1} ${name} ${Math.round(d.score*100)}%`;
     g.font = 'bold 13px system-ui';
     const tw = g.measureText(label).width + 10;
     g.fillStyle = '#22c55e';
@@ -139,7 +207,7 @@ function renderStats(){
   detections.forEach(d => counts[d.class] = (counts[d.class] || 0) + 1);
   const keys = Object.keys(counts).sort((a,b) => counts[b] - counts[a]);
   $('summary').innerHTML = `<span class="pill">Tổng AI: <b>${detections.length}</b></span>` +
-    keys.map(k => `<span class="pill">${k}: <b>${counts[k]}</b></span>`).join('');
+    keys.map(k => `<span class="pill">${labelVi(k)}: <b>${counts[k]}</b></span>`).join('');
 
   if (!keys.length) {
     $('tbl').innerHTML = '<tr><td colspan="4" class="mu">Chưa phát hiện vật thể nào</td></tr>';
@@ -148,7 +216,7 @@ function renderStats(){
   $('tbl').innerHTML = keys.map(k => {
     const ai = counts[k], tay = manual[k] ?? ai, diff = ai - tay;
     return `<tr>
-      <td>${k}</td><td>${ai}</td>
+      <td>${labelVi(k)}</td><td>${ai}</td>
       <td><input class="num" type="number" min="0" value="${tay}" data-k="${k}"></td>
       <td>${diff >= 0 ? '+' + diff : diff}</td>
     </tr>`;
@@ -164,8 +232,24 @@ function renderHist(){
     : '<li class="mu">Chưa có lượt đếm</li>';
 }
 
+function applyThreshold(resetManual = true){
+  const th = getThresh();
+  $('threshVal').textContent = th.toFixed(2);
+  detections = rawDetections.filter(r => r.score >= th);
+  if (resetManual) {
+    manual = {};
+    detections.forEach(d => manual[d.class] = (manual[d.class] || 0) + 1);
+  }
+  draw();
+  renderStats();
+  if (imgEl && imgEl.naturalWidth && model) {
+    setStatus(`Xong: phát hiện ${detections.length} vật thể (ngưỡng ${th.toFixed(2)}).`);
+  }
+}
+
 async function runDetect(recordHist = true){
   if (!imgEl || !imgEl.naturalWidth) return;
+  rawDetections = [];
   detections = [];
   draw();
   if (!model) {
@@ -175,15 +259,10 @@ async function runDetect(recordHist = true){
   }
   setStatus('Đang nhận diện...');
   try {
-    const raw = await model.detect(imgEl);
-    detections = raw.filter(r => r.score >= 0.45);
-    manual = {};
-    detections.forEach(d => manual[d.class] = (manual[d.class] || 0) + 1);
-    draw();
-    renderStats();
-    setStatus(`Xong: phát hiện ${detections.length} vật thể (ngưỡng 0.45).`);
+    rawDetections = await model.detect(imgEl);
+    applyThreshold(true);
     if (recordHist) {
-      hist.unshift(`${new Date().toLocaleTimeString('vi-VN')} — ${detections.length} vật thể`);
+      hist.unshift(`${new Date().toLocaleTimeString('vi-VN')} — ${detections.length} vật thể (ngưỡng ${getThresh().toFixed(2)})`);
       hist = hist.slice(0, 8);
       try { localStorage.setItem('obj_hist', JSON.stringify(hist)); } catch (e) {}
       renderHist();
@@ -201,6 +280,7 @@ function onPickFile(e){
   const nextImg = new Image();
   nextImg.onload = () => {
     imgEl = nextImg;
+    rawDetections = [];
     detections = [];
     draw();
     renderStats();
@@ -226,6 +306,7 @@ $('fileIn').onchange = onPickFile;
 $('camIn').onchange = onPickFile;
 $('sampleBtn').onclick = makeSample;
 $('runBtn').onclick = () => runDetect(false);
+$('thresh').oninput = () => applyThreshold(true);
 document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
   b.classList.add('active'); mode = b.dataset.mode; draw();
@@ -237,9 +318,9 @@ function download(name, content, type){
   a.href = URL.createObjectURL(new Blob([content], {type}));
   a.download = name; a.click();
 }
-$('exportJson').onclick = () => download('ket-qua-dem.json', JSON.stringify({total: detections.length, detections, manual}, null, 2), 'application/json');
+$('exportJson').onclick = () => download('ket-qua-dem.json', JSON.stringify({threshold: getThresh(), total: detections.length, detections, manual}, null, 2), 'application/json');
 $('exportCsv').onclick = () => {
-  const rows = [['index','class','score']].concat(detections.map((d,i) => [i+1, d.class, d.score.toFixed(3)]));
+  const rows = [['index','class','label_vi','score']].concat(detections.map((d,i) => [i+1, d.class, `"${VI_LABELS[d.class] || d.class}"`, d.score.toFixed(3)]));
   download('ket-qua-dem.csv', rows.map(r => r.join(',')).join('\n'), 'text/csv');
 };
 
